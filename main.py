@@ -4,8 +4,7 @@ Data mahasiswa dan log aktivitas disimpan di database MySQL/MariaDB
 (project3_peminjamanalatlab). Data alat dan transaksi masih memakai CSV.
 """
 
-from datetime import datetime
-from pathlib import Path
+from datetime import date, datetime
 
 import database as db
 from alat import Alat
@@ -24,18 +23,17 @@ DAFTAR_KATEGORI = {}
 DAFTAR_ALAT = {}
 DAFTAR_TRANSAKSI = []
 
-FILE_ALAT = Path(__file__).resolve().parent / "alat.csv"
-FILE_TRANSAKSI = Path(__file__).resolve().parent / "transaksi.csv"
-
 KONDISI_PILIHAN = ("Baik", "Rusak Ringan", "Rusak Berat")
-_id_transaksi = [0]
 
 
 def id_transaksi_baru():
-    """Membuat ID transaksi unik: T001, T002, ..."""
-    _id_transaksi[0] += 1
-    return f"T{_id_transaksi[0]:03d}"
+    """Membuat ID transaksi unik: T001, T002, ...
 
+    Nomor terakhir dibaca dari tabel transaksi_peminjaman, sehingga tidak
+    bentrok dengan data yang sudah tersimpan dan tidak ada nomor terlewat
+    saat penyimpanan gagal.
+    """
+    return f"T{db.nomor_transaksi_terakhir() + 1:03d}"
 
 LOG_AKTIVITAS = []
 
@@ -68,77 +66,6 @@ def catat_pengembalian(trx, detail):
         f"(trx {trx.id_transaksi})", detail.tanggal_kembali)
 
 
-def _pecah_kolom(baris):
-    """Memecah satu baris CSV menjadi list kolom (mendukung tanda kutip)."""
-    kolom = []
-    nilai = []
-    dalam_kutip = False
-    i = 0
-    while i < len(baris):
-        karakter = baris[i]
-        if karakter == '"':
-            if dalam_kutip and i + 1 < len(baris) and baris[i + 1] == '"':
-                nilai.append('"')
-                i += 1
-            else:
-                dalam_kutip = not dalam_kutip
-        elif karakter == "," and not dalam_kutip:
-            kolom.append("".join(nilai).strip())
-            nilai = []
-        else:
-            nilai.append(karakter)
-        i += 1
-    kolom.append("".join(nilai).strip())
-    return kolom
-
-
-def _format_kolom(nilai):
-    """Mengubah nilai menjadi kolom CSV yang aman."""
-    teks = str(nilai)
-    if any(karakter in teks for karakter in (",", '"', "\n", "\r")):
-        teks = '"' + teks.replace('"', '""') + '"'
-    return teks
-
-
-def _baris_csv(nilai):
-    """Menggabungkan beberapa nilai menjadi satu baris CSV."""
-    return ",".join(_format_kolom(kolom) for kolom in nilai)
-
-
-def _baca_semua_baris(path):
-    """Membaca seluruh baris file dengan mode 'r'.
-
-    File yang belum ada ditangani memakai try/except FileNotFoundError.
-    """
-    try:
-        with open(path, "r", encoding="utf-8-sig") as berkas:
-            return [baris.rstrip("\r\n") for baris in berkas.readlines()]
-    except FileNotFoundError:
-        print(f"  [i] File {path.name} belum ada, data dikosongkan.")
-        return []
-
-
-def _baris_ke_dict(judul, baris):
-    """Mengubah satu baris CSV menjadi dict berdasarkan baris judul."""
-    return dict(zip(judul, _pecah_kolom(baris)))
-
-
-def _siapkan_append(path, header):
-    """Menyiapkan file agar aman ditambah data memakai mode 'a'."""
-    try:
-        with open(path, "r", encoding="utf-8-sig") as berkas:
-            isi = berkas.read()
-    except FileNotFoundError:
-        isi = ""
-
-    if not isi.strip():
-        with open(path, "w", encoding="utf-8") as berkas:
-            berkas.write(header + "\n")
-    elif not isi.endswith("\n"):
-        with open(path, "a", encoding="utf-8") as berkas:
-            berkas.write("\n")
-
-
 def muat_mahasiswa():
     """Memuat data mahasiswa dari tabel mahasiswa pada database."""
     DAFTAR_MAHASISWA.clear()
@@ -152,67 +79,24 @@ def tambah_mahasiswa_ke_database(mhs):
 
 
 def muat_alat():
-    """Memuat data alat dari alat.csv dengan mode 'r'."""
+    """Memuat kategori dan data alat dari tabel kategori_alat dan alat."""
     DAFTAR_ALAT.clear()
     DAFTAR_KATEGORI.clear()
-    semua_baris = _baca_semua_baris(FILE_ALAT)
-    if not semua_baris:
-        return
+    for nama_kategori in db.muat_kategori():
+        DAFTAR_KATEGORI[nama_kategori] = KategoriAlat(nama_kategori)
 
-    judul = _pecah_kolom(semua_baris[0])
-    for baris in semua_baris[1:]:
-        if not baris.strip():
-            continue
-        data = _baris_ke_dict(judul, baris)
-        kode = data.get("kode", "").strip()
-        if not kode:
-            continue
-
-        nama_kategori = data.get("kategori", "").strip() or "Lainnya"
+    for kode, nama, nama_kategori, kondisi, tersedia in db.muat_alat():
         if nama_kategori not in DAFTAR_KATEGORI:
             DAFTAR_KATEGORI[nama_kategori] = KategoriAlat(nama_kategori)
-
-        kondisi = data.get("kondisi", "").strip() or "Baik"
-        alat = Alat(kode, data.get("nama", "").strip(),
-                    DAFTAR_KATEGORI[nama_kategori], kondisi=kondisi)
-
-        teks_tersedia = data.get("tersedia", "").strip().lower()
-        if teks_tersedia in ("false", "0", "tidak", "no"):
-            alat.set_tersedia(False)
-        elif teks_tersedia in ("true", "1", "ya", "yes"):
-            alat.set_tersedia(True)
-        else:
-            alat.set_tersedia(kondisi.lower() != "rusak berat")
+        alat = Alat(kode, nama, DAFTAR_KATEGORI[nama_kategori],
+                    kondisi=kondisi)
+        alat.set_tersedia(bool(tersedia))
         DAFTAR_ALAT[kode] = alat
 
 
-def simpan_alat():
-    """Menulis ulang seluruh data alat ke alat.csv (mode 'w')."""
-    baris = ["kode,nama,kategori,kondisi,tersedia\n"]
-    for alat in DAFTAR_ALAT.values():
-        baris.append(_baris_csv([
-            alat.kode_alat,
-            alat.nama_alat,
-            alat.kategori.nama_kategori,
-            alat.kondisi,
-            alat.tersedia,
-        ]) + "\n")
-
-    with open(FILE_ALAT, "w", encoding="utf-8") as berkas:
-        berkas.writelines(baris)
-
-
-def tambah_alat_ke_file(alat):
-    """Menambahkan satu alat di akhir file (mode append 'a')."""
-    _siapkan_append(FILE_ALAT, "kode,nama,kategori,kondisi,tersedia")
-    with open(FILE_ALAT, "a", encoding="utf-8") as berkas:
-        berkas.write(_baris_csv([
-            alat.kode_alat,
-            alat.nama_alat,
-            alat.kategori.nama_kategori,
-            alat.kondisi,
-            alat.tersedia,
-        ]) + "\n")
+def simpan_kondisi_alat(alat):
+    """Menyimpan kondisi dan ketersediaan satu alat ke tabel alat."""
+    db.perbarui_alat(alat.kode_alat, alat.kondisi, alat.tersedia)
 
 
 def muat_log():
@@ -232,66 +116,41 @@ def catat_aktivitas(pesan, waktu=None):
         print(f"  [!] Gagal menyimpan log aktivitas ke database: {kesalahan}")
 
 
-def simpan_transaksi():
-    """Menulis seluruh transaksi ke transaksi.csv (mode 'w')."""
-    baris = ["id_transaksi,nim_peminjam,daftar_alat,tgl_pinjam,"
-             "tgl_tenggat,status\n"]
-    for trx in DAFTAR_TRANSAKSI:
-        daftar_alat = ";".join(
-            f"{d.alat.kode_alat}:"
-            f"{'dikembalikan' if d.sudah_dikembalikan else 'dipinjam'}"
-            for d in trx.daftar_detail
-        )
-        baris.append(_baris_csv([
-            trx.id_transaksi,
-            trx.mahasiswa.get_nim(),
-            daftar_alat,
-            f"{trx.tanggal_pinjam:%Y-%m-%d}",
-            f"{trx.batas_kembali:%Y-%m-%d}",
-            trx.status.lower(),
-        ]) + "\n")
-    with open(FILE_TRANSAKSI, "w", encoding="utf-8") as berkas:
-        berkas.writelines(baris)
+def _ke_datetime(nilai):
+    """Mengubah tanggal dari database (date/datetime/teks) menjadi datetime."""
+    if isinstance(nilai, datetime):
+        return nilai
+    if isinstance(nilai, date):
+        return datetime(nilai.year, nilai.month, nilai.day)
+    return datetime.strptime(str(nilai), "%Y-%m-%d")
 
 
 def muat_transaksi():
-    """Membaca transaksi.csv (mode 'r')."""
+    """Memuat transaksi beserta detail alatnya dari database."""
     DAFTAR_TRANSAKSI.clear()
-    semua_baris = _baca_semua_baris(FILE_TRANSAKSI)
-    if not semua_baris:
-        return
-
-    judul_kolom = _pecah_kolom(semua_baris[0])
-    for baris in semua_baris[1:]:
-        if not baris.strip():
-            continue
-        data = _baris_ke_dict(judul_kolom, baris)
-
-        nim = data.get("nim_peminjam", "")
+    for (id_trx, nim, tgl_pinjam, tgl_tenggat, _status,
+         daftar_detail) in db.muat_transaksi():
         mhs = DAFTAR_MAHASISWA.get(nim)
         if mhs is None:
-            print(f"  [!] Transaksi {data.get('id_transaksi', '?')} dilewati: "
+            print(f"  [!] Transaksi {id_trx} dilewati: "
                   f"NIM {nim} tidak ada di tabel mahasiswa database")
             continue
 
         try:
-            tgl_pinjam = datetime.strptime(data["tgl_pinjam"], "%Y-%m-%d")
-            tgl_tenggat = datetime.strptime(data["tgl_tenggat"], "%Y-%m-%d")
+            tgl_pinjam = _ke_datetime(tgl_pinjam)
+            tgl_tenggat = _ke_datetime(tgl_tenggat)
             lama = (tgl_tenggat - tgl_pinjam).days
-            trx = TransaksiPeminjaman(data["id_transaksi"], mhs,
+            trx = TransaksiPeminjaman(id_trx, mhs,
                                       tanggal_pinjam=tgl_pinjam,
                                       lama_hari=lama)
-        except (KeyError, ValueError) as pesan:
-            print(f"  [!] Baris transaksi dilewati: {pesan}")
+        except (TypeError, ValueError) as pesan:
+            print(f"  [!] Transaksi {id_trx} dilewati: {pesan}")
             continue
 
-        for item in data.get("daftar_alat", "").split(";"):
-            if ":" not in item:
-                continue
-            kode, status_alat = item.split(":", 1)
-            alat = DAFTAR_ALAT.get(kode.strip())
+        for kode, status_alat in daftar_detail:
+            alat = DAFTAR_ALAT.get(kode)
             if alat is None:
-                print(f"  [!] Alat {kode} tidak ada di alat.csv, dilewati.")
+                print(f"  [!] Alat {kode} tidak ada di tabel alat, dilewati.")
                 continue
             detail = DetailPeminjaman(alat, 1)
             trx.daftar_detail.append(detail)
@@ -306,13 +165,8 @@ def muat_transaksi():
         trx._perbarui_status()
         DAFTAR_TRANSAKSI.append(trx)
 
-        angka = "".join(c for c in trx.id_transaksi if c.isdigit())
-        if angka:
-            _id_transaksi[0] = max(_id_transaksi[0], int(angka))
-            
-
 def siapkan_data():
-    """Memuat mahasiswa/log dari database serta alat/transaksi dari CSV."""
+    """Memuat seluruh data (mahasiswa, alat, transaksi, log) dari database."""
     muat_mahasiswa()
     muat_alat()
     muat_transaksi()
@@ -320,13 +174,12 @@ def siapkan_data():
     jumlah_log_dimuat = len(LOG_AKTIVITAS)
     catat_aktivitas(f"Data mahasiswa dimuat dari database "
                     f"({len(DAFTAR_MAHASISWA)} mahasiswa)")
-    catat_aktivitas(f"Data dimuat dari {FILE_ALAT.name} "
+    catat_aktivitas(f"Data alat dimuat dari database "
                     f"({len(DAFTAR_ALAT)} alat)")
-    catat_aktivitas(f"Data dimuat dari {FILE_TRANSAKSI.name} "
+    catat_aktivitas(f"Data transaksi dimuat dari database "
                     f"({len(DAFTAR_TRANSAKSI)} transaksi)")
     catat_aktivitas(f"Data log aktivitas dimuat dari database "
                     f"({jumlah_log_dimuat} catatan)")
-
 
 def judul(teks):
     print("\n" + "=" * 62)
@@ -495,9 +348,15 @@ def menu_tambah_kategori():
         if kategori.nama_kategori.lower() == nama.lower():
             print(f"  [!] Kategori '{nama}' sudah ada.")
             return
+    try:
+        db.tambah_kategori(nama)
+    except DatabaseError as pesan:
+        print(f"  [!] Gagal menyimpan kategori ke database: {pesan}")
+        return
     DAFTAR_KATEGORI[nama] = KategoriAlat(nama)
     catat_aktivitas(f"Kategori '{nama}' ditambahkan")
     print(f"  [OK] Kategori '{nama}' berhasil ditambahkan.")
+    print("       Data tersimpan di tabel kategori_alat pada database.")
 
 
 def tampilkan_daftar_kategori():
@@ -538,16 +397,18 @@ def menu_tambah_alat():
 
     alat = Alat(kode, nama, kategori, kondisi="Baik")
     try:
-        tambah_alat_ke_file(alat)
-    except OSError as pesan:
-        print(f"  [!] Gagal menyimpan ke {FILE_ALAT.name}: {pesan}")
+        db.tambah_alat(alat.kode_alat, alat.nama_alat,
+                       alat.kategori.nama_kategori, alat.kondisi,
+                       alat.tersedia)
+    except DatabaseError as pesan:
+        print(f"  [!] Gagal menyimpan alat ke database: {pesan}")
         return
     DAFTAR_ALAT[kode] = alat
     catat_aktivitas(f"Alat {kode} - {nama} ({kategori.nama_kategori}, "
                     f"kondisi Baik) ditambahkan")
     print(f"\n  [OK] Alat {kode} - {nama} ({kategori.nama_kategori}) "
           f"berhasil ditambahkan dengan kondisi Baik.")
-    print(f"       Data tersimpan di {FILE_ALAT.name}.")
+    print("       Data tersimpan di tabel alat pada database.")
 
 
 def _alat_sedang_dipinjam(kode):
@@ -559,7 +420,7 @@ def _alat_sedang_dipinjam(kode):
 
 
 def menu_ubah_kondisi_alat():
-    """Mengubah kondisi alat lalu menyimpannya ke alat.csv."""
+    """Mengubah kondisi alat lalu menyimpannya ke tabel alat di database."""
     judul("UBAH KONDISI ALAT")
     if not DAFTAR_ALAT:
         print("  Belum ada data alat.")
@@ -582,16 +443,23 @@ def menu_ubah_kondisi_alat():
                        maksimum=len(KONDISI_PILIHAN))
     kondisi = KONDISI_PILIHAN[pilihan - 1]
 
+    kondisi_lama, tersedia_lama = alat.kondisi, alat.tersedia
     alat.set_kondisi(kondisi)
     if kondisi == "Rusak Berat":
         alat.set_tersedia(False)
     elif not _alat_sedang_dipinjam(kode):
         alat.set_tersedia(True)
-    simpan_alat()
+    try:
+        simpan_kondisi_alat(alat)
+    except DatabaseError as pesan:
+        alat.kondisi = kondisi_lama
+        alat.set_tersedia(tersedia_lama)
+        print(f"\n  [!] Gagal menyimpan kondisi alat ke database: {pesan}")
+        return
     catat_aktivitas(f"Kondisi alat {kode} - {alat.nama_alat} diubah "
                     f"menjadi {kondisi}")
     print(f"\n  [OK] Kondisi {kode} - {alat.nama_alat} diubah menjadi "
-          f"'{kondisi}' dan disimpan ke {FILE_ALAT.name}.")
+          f"'{kondisi}' dan disimpan ke database.")
 
 
 def menu_alat():
@@ -682,7 +550,17 @@ def menu_pinjam_alat():
         trx = TransaksiPeminjaman(id_transaksi_baru(), mhs, lama_hari=lama)
         for kode in pilihan:
             trx.tambah_alat(DAFTAR_ALAT[kode])
-    except ValueError as pesan:
+        # Transaksi, detail alat, dan status alat disimpan sekaligus.
+        db.tambah_transaksi(
+            trx.id_transaksi,
+            nim,
+            trx.tanggal_pinjam.date(),
+            trx.batas_kembali.date(),
+            trx.status.lower(),
+            [(d.alat.kode_alat, d.alat.kondisi, d.alat.tersedia)
+             for d in trx.daftar_detail],
+        )
+    except (ValueError, DatabaseError) as pesan:
         if trx is not None:
             for detail in trx.daftar_detail:
                 detail.alat.set_tersedia(True)
@@ -691,14 +569,11 @@ def menu_pinjam_alat():
 
     DAFTAR_TRANSAKSI.append(trx)
     mhs.set_status_aktif(True)
-    simpan_alat()
-    simpan_transaksi()
     catat_pembuatan_transaksi(trx)
     print("\n  [OK] Peminjaman berhasil dicatat.")
-    print(f"       Status ketersediaan alat disimpan di {FILE_ALAT.name}.")
+    print("       Transaksi dan status alat tersimpan di database.")
     garis()
     cetak_transaksi(trx)
-
 
 def menu_pengembalian_alat():
     judul("PENGEMBALIAN ALAT")
@@ -746,15 +621,29 @@ def menu_pengembalian_alat():
                        maksimum=len(KONDISI_PILIHAN))
     kondisi = KONDISI_PILIHAN[pilihan - 1]
 
+    alat = DAFTAR_ALAT[kode]
+    kondisi_lama, tersedia_lama = alat.kondisi, alat.tersedia
     try:
         detail = trx.kembalikan_alat(kode, kondisi)
     except ValueError as pesan:
         print(f"  [!] Gagal: {pesan}")
         return
 
+    try:
+        db.simpan_pengembalian(trx.id_transaksi, kode, trx.status.lower(),
+                               alat.kondisi, alat.tersedia)
+    except DatabaseError as pesan:
+        # Batalkan perubahan di memori agar tetap sama dengan database.
+        detail.kondisi_kembali = None
+        detail.tanggal_kembali = None
+        detail.hari_terlambat = 0
+        alat.kondisi = kondisi_lama
+        alat.set_tersedia(tersedia_lama)
+        trx._perbarui_status()
+        print(f"  [!] Gagal menyimpan pengembalian ke database: {pesan}")
+        return
+
     catat_pengembalian(trx, detail)
-    simpan_alat()
-    simpan_transaksi()
     print(f"\n  [OK] {kode} berhasil dikembalikan dengan kondisi "
           f"'{kondisi.title()}'.")
     if not trx.aktif:
@@ -946,11 +835,19 @@ def menu_hapus_alat():
         print("  Penghapusan dibatalkan.")
         return
 
+    try:
+        terhapus = db.hapus_alat(kode)
+    except DatabaseError as pesan:
+        print(f"\n  [!] Gagal menghapus data alat dari database: {pesan}")
+        return
+    if not terhapus:
+        print(f"  [!] Data alat {kode} tidak ditemukan di database.")
+        return
+
     del DAFTAR_ALAT[kode]
-    simpan_alat()
     catat_aktivitas(f"Alat {kode} - {alat.nama_alat} dihapus")
     print(f"  [OK] Alat {kode} - {alat.nama_alat} berhasil dihapus.")
-    print(f"       Perubahan tersimpan di {FILE_ALAT.name}.")
+    print("       Perubahan tersimpan di tabel alat pada database.")
 
 
 def menu_hapus_data():
