@@ -1,14 +1,15 @@
 """Sistem Peminjaman Alat Laboratorium.
 
-Pengolahan file mengikuti materi Praktikum 09 (File Handling):
-open(), mode r/w/a, readlines(), write()/writelines(), dan
-try/except FileNotFoundError.
+Data mahasiswa dan log aktivitas disimpan di database MySQL/MariaDB
+(project3_peminjamanalatlab). Data alat dan transaksi masih memakai CSV.
 """
 
 from datetime import datetime
 from pathlib import Path
 
+import database as db
 from alat import Alat
+from database import DatabaseError
 from detail_peminjaman import DetailPeminjaman
 from kategori_alat import KategoriAlat
 from mahasiswa import Mahasiswa
@@ -23,10 +24,8 @@ DAFTAR_KATEGORI = {}
 DAFTAR_ALAT = {}
 DAFTAR_TRANSAKSI = []
 
-FILE_MAHASISWA = Path(__file__).resolve().parent / "mahasiswa.csv"
 FILE_ALAT = Path(__file__).resolve().parent / "alat.csv"
 FILE_TRANSAKSI = Path(__file__).resolve().parent / "transaksi.csv"
-FILE_LOG = Path(__file__).resolve().parent / "log.csv"
 
 KONDISI_PILIHAN = ("Baik", "Rusak Ringan", "Rusak Berat")
 _id_transaksi = [0]
@@ -39,15 +38,6 @@ def id_transaksi_baru():
 
 
 LOG_AKTIVITAS = []
-
-
-def catat_aktivitas(pesan, waktu=None):
-    """Mencatat satu baris log aktivitas program.
-
-    Format tampilan layaknya contoh soal:
-      [2026-08-10 10:15] Mahasiswa 2410512001 ditambahkan
-    """
-    LOG_AKTIVITAS.append({"waktu": waktu or datetime.now(), "pesan": pesan})
 
 
 def _jumlah_unit(jumlah):
@@ -150,46 +140,15 @@ def _siapkan_append(path, header):
 
 
 def muat_mahasiswa():
-    """Memuat data mahasiswa dari mahasiswa.csv dengan mode 'r'."""
+    """Memuat data mahasiswa dari tabel mahasiswa pada database."""
     DAFTAR_MAHASISWA.clear()
-    semua_baris = _baca_semua_baris(FILE_MAHASISWA)
-    if not semua_baris:
-        return
-
-    judul = _pecah_kolom(semua_baris[0])
-    for baris in semua_baris[1:]:
-        if not baris.strip():
-            continue
-        data = _baris_ke_dict(judul, baris)
-        nim = data.get("nim", "").strip()
-        if not nim:
-            continue
-        DAFTAR_MAHASISWA[nim] = Mahasiswa(
-            nim,
-            data.get("nama", "").strip(),
-            data.get("no_hp", "").strip(),
-        )
+    for nim, nama, no_hp in db.muat_mahasiswa():
+        DAFTAR_MAHASISWA[nim] = Mahasiswa(nim, nama, no_hp)
 
 
-def simpan_mahasiswa():
-    """Menulis ulang seluruh data mahasiswa ke mahasiswa.csv (mode 'w')."""
-    baris = ["nim,nama,no_hp\n"]
-    for mhs in DAFTAR_MAHASISWA.values():
-        baris.append(_baris_csv([
-            mhs.get_nim(), mhs.get_nama(), mhs.get_no_hp(),
-        ]) + "\n")
-
-    with open(FILE_MAHASISWA, "w", encoding="utf-8") as berkas:
-        berkas.writelines(baris)
-
-
-def tambah_mahasiswa_ke_file(mhs):
-    """Menambahkan satu mahasiswa di akhir file (mode append 'a')."""
-    _siapkan_append(FILE_MAHASISWA, "nim,nama,no_hp")
-    with open(FILE_MAHASISWA, "a", encoding="utf-8") as berkas:
-        berkas.write(_baris_csv([
-            mhs.get_nim(), mhs.get_nama(), mhs.get_no_hp(),
-        ]) + "\n")
+def tambah_mahasiswa_ke_database(mhs):
+    """Menyimpan satu mahasiswa baru ke tabel mahasiswa pada database."""
+    db.tambah_mahasiswa(mhs.get_nim(), mhs.get_nama(), mhs.get_no_hp())
 
 
 def muat_alat():
@@ -257,57 +216,20 @@ def tambah_alat_ke_file(alat):
 
 
 def muat_log():
-    """Membaca log.csv (mode 'r')."""
+    """Memuat log aktivitas dari tabel log_aktivitas pada database."""
     LOG_AKTIVITAS.clear()
-    semua_baris = _baca_semua_baris(FILE_LOG)
-    if not semua_baris:
-        return
-    judul_kolom = _pecah_kolom(semua_baris[0])
-    for baris in semua_baris[1:]:
-        if not baris.strip():
-            continue
-        data = _baris_ke_dict(judul_kolom, baris)
-        waktu_str = data.get("waktu", "").strip()
-        pesan = data.get("pesan", "").strip()
-        if not waktu_str or not pesan:
-            continue
-        try:
-            waktu_dt = datetime.strptime(waktu_str, "%Y-%m-%d %H:%M")
-        except ValueError:
-            waktu_dt = datetime.now()
-        LOG_AKTIVITAS.append({"waktu": waktu_dt, "pesan": pesan})
-
-
-def simpan_log():
-    """Menulis seluruh log ke log.csv (mode 'w')."""
-    baris = ["waktu,pesan\n"]
-    for catatan in LOG_AKTIVITAS:
-        waktu_str = (
-            catatan["waktu"].strftime("%Y-%m-%d %H:%M")
-            if isinstance(catatan["waktu"], datetime)
-            else str(catatan["waktu"])
-        )
-        baris.append(_baris_csv([waktu_str, catatan["pesan"]]) + "\n")
-    with open(FILE_LOG, "w", encoding="utf-8") as berkas:
-        berkas.writelines(baris)
+    for waktu, pesan in db.muat_log():
+        LOG_AKTIVITAS.append({"waktu": waktu, "pesan": pesan})
 
 
 def catat_aktivitas(pesan, waktu=None):
-    """Mencatat satu baris log aktivitas program dan menyimpannya ke log.csv."""
+    """Mencatat aktivitas ke memori dan tabel log_aktivitas pada database."""
     waktu_final = waktu or datetime.now()
-    catatan = {"waktu": waktu_final, "pesan": pesan}
-    LOG_AKTIVITAS.append(catatan)
+    LOG_AKTIVITAS.append({"waktu": waktu_final, "pesan": pesan})
     try:
-        _siapkan_append(FILE_LOG, "waktu,pesan")
-        waktu_str = (
-            waktu_final.strftime("%Y-%m-%d %H:%M")
-            if isinstance(waktu_final, datetime)
-            else str(waktu_final)
-        )
-        with open(FILE_LOG, "a", encoding="utf-8") as berkas:
-            berkas.write(_baris_csv([waktu_str, pesan]) + "\n")
-    except OSError:
-        pass
+        db.tambah_log(waktu_final, pesan)
+    except DatabaseError as kesalahan:
+        print(f"  [!] Gagal menyimpan log aktivitas ke database: {kesalahan}")
 
 
 def simpan_transaksi():
@@ -349,7 +271,7 @@ def muat_transaksi():
         mhs = DAFTAR_MAHASISWA.get(nim)
         if mhs is None:
             print(f"  [!] Transaksi {data.get('id_transaksi', '?')} dilewati: "
-                  f"NIM {nim} tidak ada di mahasiswa.csv")
+                  f"NIM {nim} tidak ada di tabel mahasiswa database")
             continue
 
         try:
@@ -390,19 +312,20 @@ def muat_transaksi():
             
 
 def siapkan_data():
-    """Memuat data awal langsung dari mahasiswa.csv, alat.csv, transaksi.csv, dan log.csv."""
+    """Memuat mahasiswa/log dari database serta alat/transaksi dari CSV."""
     muat_mahasiswa()
     muat_alat()
     muat_transaksi()
     muat_log()
-    catat_aktivitas(f"Data dimuat dari {FILE_MAHASISWA.name} "
+    jumlah_log_dimuat = len(LOG_AKTIVITAS)
+    catat_aktivitas(f"Data mahasiswa dimuat dari database "
                     f"({len(DAFTAR_MAHASISWA)} mahasiswa)")
     catat_aktivitas(f"Data dimuat dari {FILE_ALAT.name} "
                     f"({len(DAFTAR_ALAT)} alat)")
     catat_aktivitas(f"Data dimuat dari {FILE_TRANSAKSI.name} "
                     f"({len(DAFTAR_TRANSAKSI)} transaksi)")
-    catat_aktivitas(f"Data dimuat dari {FILE_LOG.name} "
-                    f"({len(LOG_AKTIVITAS)} log aktivitas)")
+    catat_aktivitas(f"Data log aktivitas dimuat dari database "
+                    f"({jumlah_log_dimuat} catatan)")
 
 
 def judul(teks):
@@ -922,7 +845,7 @@ def menu_riwayat_pinjaman():
 
 
 def menu_tambah_mahasiswa():
-    """Menambah mahasiswa baru dan langsung menyimpannya ke mahasiswa.csv."""
+    """Menambah mahasiswa baru dan langsung menyimpannya ke database."""
     judul("TAMBAH MAHASISWA")
     nim = input("NIM (kosong = batal): ").strip()
     if not nim:
@@ -944,14 +867,14 @@ def menu_tambah_mahasiswa():
 
     mhs = Mahasiswa(nim, nama, no_hp)
     try:
-        tambah_mahasiswa_ke_file(mhs)
-    except OSError as pesan:
-        print(f"  [!] Gagal menyimpan ke {FILE_MAHASISWA.name}: {pesan}")
+        tambah_mahasiswa_ke_database(mhs)
+    except DatabaseError as pesan:
+        print(f"  [!] Gagal menyimpan ke database: {pesan}")
         return
     DAFTAR_MAHASISWA[nim] = mhs
     catat_aktivitas(f"Mahasiswa {nim} ({nama}) ditambahkan")
     print(f"\n  [OK] Mahasiswa {nim} - {nama} berhasil ditambahkan.")
-    print(f"       Data tersimpan di {FILE_MAHASISWA.name}.")
+    print("       Data tersimpan di tabel mahasiswa pada database.")
 
 
 def menu_hapus_mahasiswa():
@@ -977,12 +900,19 @@ def menu_hapus_mahasiswa():
         print("  Penghapusan dibatalkan.")
         return
 
+    try:
+        terhapus = db.hapus_mahasiswa(nim)
+    except DatabaseError as pesan:
+        print(f"\n  [!] Gagal menghapus data mahasiswa dari database: {pesan}")
+        return
+    if not terhapus:
+        print(f"  [!] Data mahasiswa {nim} tidak ditemukan di database.")
+        return
+
     del DAFTAR_MAHASISWA[nim]
-    simpan_mahasiswa()
     catat_aktivitas(f"Mahasiswa {nim} ({mhs.get_nama()}) dihapus")
     print(f"  [OK] Data mahasiswa {nim} berhasil dihapus.")
-    print(f"       Perubahan tersimpan di {FILE_MAHASISWA.name}.")
-    print("       Riwayat peminjaman lama tetap tersimpan pada daftar transaksi.")
+    print("       Perubahan tersimpan di tabel mahasiswa pada database.")
 
 
 def menu_hapus_alat():
@@ -1166,7 +1096,13 @@ def tampilkan_menu_utama():
 
 
 def main():
-    siapkan_data()
+    try:
+        siapkan_data()
+    except DatabaseError as pesan:
+        print("\n[!] Program tidak dapat dijalankan.")
+        print(f"    {pesan}")
+        return
+
     while True:
         tampilkan_menu_utama()
         pilihan = baca_int("\nPilih menu: ", minimum=0, maksimum=8,
